@@ -80,6 +80,11 @@ class Settings(BaseSettings):
     # Orchestrator (Phase 1 agentic loop)
     orchestrator_max_iterations: int = 3  # max reflection iterations per query
 
+    # NCBI live fallback (Phase 2)
+    ncbi_fallback_enabled: bool = True    # set NCBI_FALLBACK_ENABLED=false to disable
+    ncbi_fallback_top_k: int = 50         # results to fetch from NCBI per fallback call
+    ncbi_fallback_threshold: int = 3      # trigger when relevant_count < this after iter 1
+
     # MeSH tagging
     mesh_confidence_threshold: float = 0.3
 

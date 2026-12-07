@@ -10,6 +10,8 @@ from config import settings
 from db import SessionLocal
 from search.context import SearchContext
 from search.hybrid_search import HybridSearchEngine
+from search.judge import judge as _judge_live
+from search.tools.ncbi_tool import search_ncbi
 
 logger = logging.getLogger(__name__)
 
@@ -77,9 +79,10 @@ def _decide_action(ctx: SearchContext, signals: dict[str, Any]) -> str:
         return "done"
     if signals["all_not_relevant"]:
         return "broaden"
-    if signals["wrong_organism"] and "organisms" not in ctx.extra_filters:
+    last_actions = [e["action"] for e in ctx.iteration_log]
+    if signals["wrong_organism"] and last_actions.count("filter_organism") == 0:
         return "filter_organism"
-    if signals["wrong_assay"] and "tech_type" not in ctx.extra_filters:
+    if signals["wrong_assay"] and last_actions.count("filter_assay") == 0:
         return "filter_assay"
     if signals["not_relevant_rate"] > 0.6:
         return "tighten"
@@ -177,12 +180,54 @@ class SearchOrchestrator:
 
             _apply_action(ctx, action)
 
+        ncbi_triggered = False
+        ncbi_added = 0
+        if (
+            settings.ncbi_fallback_enabled
+            and ctx.best_relevant_count < settings.ncbi_fallback_threshold
+        ):
+            live = search_ncbi(query, settings.ncbi_fallback_top_k)
+            if live:
+                existing = {r.get("accession") for r in (ctx.best_results or ctx.results)}
+                new_live = [r for r in live if r.get("accession") not in existing]
+                if new_live:
+                    ncbi_triggered = True
+                    ncbi_added = len(new_live)
+                    verdict = _judge_live(
+                        query=query,
+                        interpretation="",
+                        items=new_live,
+                        effort=settings.judge_effort,
+                    )
+                    calls = verdict.get("calls", {})
+                    for r in new_live:
+                        acc = r.get("accession", "")
+                        v = calls.get(acc, {})
+                        r["tier"] = v.get("tier", "unjudged")
+                        r["reason"] = v.get("reason", "")
+                    judged_live = sorted(
+                        new_live,
+                        key=lambda r: (r["tier"] != "relevant", r["tier"] != "borderline"),
+                    )
+                    base = ctx.best_results if ctx.best_results else ctx.results
+                    merged = base + judged_live
+                    ctx.best_results = merged
+                    extra_relevant = sum(1 for r in judged_live if r["tier"] == "relevant")
+                    ctx.best_relevant_count += extra_relevant
+                    logger.info(
+                        "NCBI fallback: +%d new, +%d relevant after judge",
+                        ncbi_added,
+                        extra_relevant,
+                    )
+
         final_results = ctx.best_results if ctx.best_results else ctx.results
         metadata = ctx.metadata.copy()
         metadata["orchestrator"] = {
             "iterations": ctx.iteration,
             "iteration_log": ctx.iteration_log,
             "best_relevant_count": ctx.best_relevant_count,
+            "ncbi_fallback_triggered": ncbi_triggered,
+            "ncbi_fallback_added": ncbi_added,
         }
         return {"results": final_results, "metadata": metadata}
 
