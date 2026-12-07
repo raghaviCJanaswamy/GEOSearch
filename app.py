@@ -20,7 +20,7 @@ from config import settings
 from db import GSESeries
 from expression.archs4 import get_archs4
 from db.session import SessionLocal
-from search import HybridSearchEngine
+from search import HybridSearchEngine, SearchOrchestrator
 from streamlit_ingest import show_ingestion_interface
 from streamlit_analytics import show_analytics_dashboard
 from streamlit_analysis import show_analysis_pipeline
@@ -412,9 +412,9 @@ def perform_search(
         filters["min_samples"] = min_samples
 
     try:
-        # Perform search
-        engine = HybridSearchEngine(db)
-        results = engine.search(
+        # Perform search via orchestrator (Phase 1 agentic loop)
+        orchestrator = SearchOrchestrator(db)
+        results = orchestrator.search(
             query=query,
             filters=filters,
             use_semantic=use_semantic,

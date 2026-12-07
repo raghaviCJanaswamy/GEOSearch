@@ -77,6 +77,9 @@ class Settings(BaseSettings):
     judge_top_k: int = 150               # how many results to send to the judge
     judge_effort: str = "none"           # LLM reasoning effort: none|low|medium
 
+    # Orchestrator (Phase 1 agentic loop)
+    orchestrator_max_iterations: int = 3  # max reflection iterations per query
+
     # MeSH tagging
     mesh_confidence_threshold: float = 0.3
 
