@@ -392,6 +392,7 @@ def perform_search(
     use_mesh: bool,
     use_judge: bool = False,
     min_samples: int | None = None,
+    status_callback=None,
 ) -> dict[str, Any]:
     """Perform search with caching."""
     db = SessionLocal()
@@ -421,6 +422,7 @@ def perform_search(
             use_lexical=use_lexical,
             use_mesh=use_mesh,
             use_judge=use_judge,
+            status_callback=status_callback,
         )
     finally:
         db.close()
@@ -1329,7 +1331,138 @@ def main() -> None:
     )
 
     if (search_clicked or judge_toggled) and query:
-        with st.spinner("Searching..."):
+        _agent_log = st.empty()
+
+        # Agent pipeline definition: (name, icon, always_runs, description)
+        _AGENT_PIPELINE = [
+            ("MeSH Expansion",  "🏷️", True,  "Matching query to medical vocabulary"),
+            ("Hybrid Search",   "🔍", True,  "Semantic + keyword search across datasets"),
+            ("LLM Judge",       "⚖️", True,  "Scoring results for relevance"),
+            ("Orchestrator",    "🧠", False, "Iterative query refinement"),
+            ("NCBI Fallback",   "🌐", False, "Live NCBI search for rare datasets"),
+        ]
+
+        _AGENT_STYLES = {
+            "MeSH Expansion": ("#1A5276", "#D6EAF8", "#1A5276"),
+            "Hybrid Search":  ("#1B4332", "#D1FAE5", "#1B4332"),
+            "LLM Judge":      ("#4A235A", "#E8DAEF", "#4A235A"),
+            "Orchestrator":   ("#7B3F00", "#FDEBD0", "#7B3F00"),
+            "NCBI Fallback":  ("#7B241C", "#FADBD8", "#7B241C"),
+        }
+
+        # State tracking per agent: "pending" | "running" | "done" | "skipped"
+        _agent_state: dict[str, str] = {a[0]: "pending" for a in _AGENT_PIPELINE}
+        _agent_detail: dict[str, list[str]] = {a[0]: [] for a in _AGENT_PIPELINE}
+        _current_agent: list[str] = [None]  # mutable ref
+
+        # CSS spinner animation injected once
+        _SPIN_CSS = (
+            "<style>"
+            "@keyframes _geo_spin{0%{transform:rotate(0deg)}100%{transform:rotate(360deg)}}"
+            "._geo_spinner{display:inline-block;width:14px;height:14px;border:2px solid #ccc;"
+            "border-top-color:#555;border-radius:50%;animation:_geo_spin 0.8s linear infinite;"
+            "vertical-align:middle;margin-right:6px}"
+            "</style>"
+        )
+
+        def _render_pipeline():
+            rows = []
+            for name, icon, always_runs, default_desc in _AGENT_PIPELINE:
+                state = _agent_state[name]
+                details = _agent_detail[name]
+                text_color, bg_color, border = _AGENT_STYLES[name]
+
+                if state == "pending":
+                    # Grey, dimmed, dash bullet
+                    rows.append(
+                        f"<div style='background:#F8F9F9;border-left:4px solid #BDC3C7;"
+                        f"border-radius:6px;padding:8px 14px;margin:5px 0;opacity:0.55'>"
+                        f"<span style='color:#7F8C8D;font-size:15px;font-weight:600'>"
+                        f"&ndash;&nbsp;&nbsp;{icon}&nbsp;&nbsp;{name}</span>"
+                        f"<span style='color:#95A5A6;font-size:12px;margin-left:8px'>{default_desc}</span>"
+                        f"</div>"
+                    )
+                elif state == "running":
+                    detail_html = ""
+                    if details:
+                        last = details[-1]
+                        detail_html = (
+                            f"<div style='padding:2px 0 0 28px;color:#555;font-size:12px'>"
+                            f"{last}</div>"
+                        )
+                    rows.append(
+                        f"<div style='background:{bg_color};border-left:5px solid {border};"
+                        f"border-radius:6px;padding:8px 14px;margin:5px 0'>"
+                        f"<span style='color:{text_color};font-size:15px;font-weight:700'>"
+                        f"<span class='_geo_spinner'></span>{icon}&nbsp;&nbsp;{name}</span>"
+                        f"<span style='color:#555;font-size:12px;font-style:italic;margin-left:8px'>"
+                        f"{details[-1] if details else default_desc}</span>"
+                        f"</div>"
+                        + detail_html
+                    )
+                elif state == "done":
+                    # Summarise details as single last line
+                    summary = details[-1] if details else default_desc
+                    rows.append(
+                        f"<div style='background:{bg_color};border-left:5px solid {border};"
+                        f"border-radius:6px;padding:8px 14px;margin:5px 0;opacity:0.88'>"
+                        f"<span style='color:{text_color};font-size:15px;font-weight:700'>"
+                        f"<span style='color:#27AE60;margin-right:4px'>&#10003;</span>"
+                        f"{icon}&nbsp;&nbsp;{name}</span>"
+                        f"<span style='color:#555;font-size:12px;font-style:italic;margin-left:8px'>"
+                        f"{summary}</span>"
+                        f"</div>"
+                    )
+                else:  # skipped
+                    rows.append(
+                        f"<div style='background:#F8F9F9;border-left:4px solid #BDC3C7;"
+                        f"border-radius:6px;padding:8px 14px;margin:5px 0;opacity:0.4'>"
+                        f"<span style='color:#95A5A6;font-size:15px;font-weight:500'>"
+                        f"&mdash;&nbsp;&nbsp;{icon}&nbsp;&nbsp;{name}</span>"
+                        f"<span style='color:#BDC3C7;font-size:12px;margin-left:8px'>not needed</span>"
+                        f"</div>"
+                    )
+
+            _agent_log.markdown(
+                _SPIN_CSS
+                + "<div style='font-family:sans-serif;line-height:1.5;margin:8px 0'>"
+                + "".join(rows)
+                + "</div>",
+                unsafe_allow_html=True,
+            )
+
+        # Show initial pending state immediately
+        _render_pipeline()
+
+        with st.status("🔬 GEOSearch AI is working...", expanded=False) as status_box:
+
+            def _status_callback(msg: str) -> None:
+                if msg.startswith("AGENT:"):
+                    rest = msg[6:]
+                    parts = rest.split(" — ", 1)
+                    agent_name = parts[0].strip()
+                    description = parts[1].strip() if len(parts) > 1 else ""
+
+                    # Mark previous running agent as done
+                    prev = _current_agent[0]
+                    if prev and prev in _agent_state and _agent_state[prev] == "running":
+                        _agent_state[prev] = "done"
+
+                    # Start new agent
+                    if agent_name in _agent_state:
+                        _agent_state[agent_name] = "running"
+                        if description:
+                            _agent_detail[agent_name].append(description)
+                    _current_agent[0] = agent_name
+                    status_box.update(label=f"{agent_name}...")
+                else:
+                    # Detail line — attach to currently running agent
+                    curr = _current_agent[0]
+                    if curr and curr in _agent_detail:
+                        _agent_detail[curr].append(msg)
+
+                _render_pipeline()
+
             try:
                 results = perform_search(
                     query=query,
@@ -1342,7 +1475,18 @@ def main() -> None:
                     use_lexical=use_lexical,
                     use_mesh=use_mesh,
                     use_judge=use_judge,
+                    status_callback=_status_callback,
                 )
+                # Mark last running agent done, skip remaining pending ones
+                for aname, _, always_runs, _ in _AGENT_PIPELINE:
+                    if _agent_state[aname] == "running":
+                        _agent_state[aname] = "done"
+                    elif _agent_state[aname] == "pending" and not always_runs:
+                        _agent_state[aname] = "skipped"
+                _render_pipeline()
+                import time as _time; _time.sleep(1.0)
+                status_box.update(label="✅ Search complete", state="complete", expanded=False)
+                _agent_log.empty()
                 st.session_state["_results"] = results
                 st.session_state["_search_query"] = query
                 st.session_state["_use_mesh"] = use_mesh
@@ -1358,6 +1502,12 @@ def main() -> None:
                     logger.warning(f"Annotation export failed: {export_err}")
                     st.session_state.pop("_export_path", None)
             except Exception as e:
+                for aname, _, _, _ in _AGENT_PIPELINE:
+                    if _agent_state[aname] == "running":
+                        _agent_state[aname] = "done"
+                _render_pipeline()
+                status_box.update(label="Search failed", state="error", expanded=False)
+                _agent_log.empty()
                 st.error(f"Search failed: {str(e)}")
                 logger.error(f"Search error: {e}", exc_info=True)
                 st.info(

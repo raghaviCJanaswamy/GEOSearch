@@ -1,8 +1,12 @@
 from __future__ import annotations
 
+import json
 import logging
+import os
 import re
-from typing import Any
+import threading
+from datetime import datetime, timezone
+from typing import Any, Callable
 
 from sqlalchemy.orm import Session
 
@@ -12,6 +16,29 @@ from search.context import SearchContext
 from search.hybrid_search import HybridSearchEngine
 from search.judge import judge as _judge_live
 from search.tools.ncbi_tool import search_ncbi
+
+_failure_log_lock = threading.Lock()
+
+
+def _log_query_failure(query: str, relevant_count: int) -> None:
+    """Append a failed query to the query failure log (JSON-lines)."""
+    try:
+        log_path = os.path.join(
+            os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+            "logs",
+            "query_failures.jsonl",
+        )
+        os.makedirs(os.path.dirname(log_path), exist_ok=True)
+        entry = json.dumps({
+            "query": query,
+            "relevant_count": relevant_count,
+            "ts": datetime.now(timezone.utc).isoformat(),
+        })
+        with _failure_log_lock:
+            with open(log_path, "a") as f:
+                f.write(entry + "\n")
+    except Exception as exc:
+        logger.debug("Could not write query failure log: %s", exc)
 
 logger = logging.getLogger(__name__)
 
@@ -123,9 +150,14 @@ class SearchOrchestrator:
         use_lexical: bool = True,
         use_mesh: bool = True,
         use_judge: bool | None = None,
+        status_callback: Callable[[str], None] | None = None,
     ) -> dict[str, Any]:
         filters = filters or {}
         run_judge = settings.judge_enabled if use_judge is None else use_judge
+
+        def _emit(msg: str) -> None:
+            if status_callback:
+                status_callback(msg)
 
         if _is_simple_query(query, filters) or not run_judge:
             return self.engine.search(
@@ -135,6 +167,7 @@ class SearchOrchestrator:
                 use_lexical=use_lexical,
                 use_mesh=use_mesh,
                 use_judge=run_judge,
+                status_callback=status_callback,
             )
 
         ctx = SearchContext(
@@ -145,6 +178,17 @@ class SearchOrchestrator:
             use_mesh=use_mesh,
             use_judge=True,
         )
+
+        _ACTION_LABELS = {
+            "done":           "Sufficient results found",
+            "broaden":        "Broadening query — results too narrow",
+            "final_broaden":  "Final attempt — broadening query",
+            "tighten":        "Tightening query — too many irrelevant results",
+            "relax":          "Relaxing filters — results mostly borderline",
+            "filter_organism":"Applying organism filter — wrong species detected",
+            "filter_assay":   "Applying assay filter — wrong assay detected",
+            "continue":       "Refining results...",
+        }
 
         for iteration in range(1, settings.orchestrator_max_iterations + 1):
             ctx.iteration = iteration
@@ -157,6 +201,7 @@ class SearchOrchestrator:
                 use_lexical=use_lexical,
                 use_mesh=use_mesh,
                 use_judge=True,
+                status_callback=status_callback,
             )
 
             ctx.results = raw.get("results", [])
@@ -175,6 +220,13 @@ class SearchOrchestrator:
             action = _decide_action(ctx, signals)
             ctx.log_iteration(action)
 
+            _emit(
+                f"{ctx.relevant_count} best match, "
+                f"{ctx.borderline_count} possible, "
+                f"{ctx.not_relevant_count} low relevance"
+            )
+            _emit(f"AGENT:Orchestrator — {_ACTION_LABELS.get(action, action)}")
+
             if action == "done":
                 break
 
@@ -186,6 +238,7 @@ class SearchOrchestrator:
             settings.ncbi_fallback_enabled
             and ctx.best_relevant_count < settings.ncbi_fallback_threshold
         ):
+            _emit("AGENT:NCBI Fallback — querying live NCBI for recent datasets")
             live = search_ncbi(query, settings.ncbi_fallback_top_k)
             if live:
                 existing = {r.get("accession") for r in (ctx.best_results or ctx.results)}
@@ -193,6 +246,8 @@ class SearchOrchestrator:
                 if new_live:
                     ncbi_triggered = True
                     ncbi_added = len(new_live)
+                    _emit(f"Found {ncbi_added} new datasets from NCBI")
+                    _emit("AGENT:LLM Judge — scoring NCBI results")
                     verdict = _judge_live(
                         query=query,
                         interpretation="",
@@ -219,6 +274,10 @@ class SearchOrchestrator:
                         ncbi_added,
                         extra_relevant,
                     )
+
+        # Log queries that still have few relevant results after all fallbacks
+        if ctx.best_relevant_count < settings.agent_b_log_threshold:
+            _log_query_failure(query, ctx.best_relevant_count)
 
         final_results = ctx.best_results if ctx.best_results else ctx.results
         metadata = ctx.metadata.copy()
