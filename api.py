@@ -26,6 +26,7 @@ from db import GSESeries, get_db
 from expression.archs4 import get_archs4
 from llm.qa import generate_answer
 from search.hybrid_search import HybridSearchEngine
+from search.orchestrator import SearchOrchestrator
 
 logger = logging.getLogger(__name__)
 
@@ -181,15 +182,14 @@ def search_post(
     Optionally filter genes with `expression_genes` in the request body (e.g. `"expression_genes": "FOXP3,CD8A"`).
     """
     try:
-        engine = HybridSearchEngine(db)
-        raw = engine.search(
+        orchestrator = SearchOrchestrator(db)
+        raw = orchestrator.search(
             query=body.query,
             filters=_build_filters(body.filters),
             use_semantic=body.use_semantic,
             use_lexical=body.use_lexical,
             use_mesh=body.use_mesh,
             use_judge=body.use_judge,
-            top_k=body.top_k,
         )
     except Exception as exc:
         logger.exception("Search failed")

@@ -25,3 +25,18 @@ Thumbs.db
 # Large MeSH XML files - too large for GitHub (>100MB)
 data/mesh/*.xml
 data/mesh/*.gz
+
+
+backups/
+benchmarks*/
+bm-1/
+dataimports/
+docs/
+!docs/manuscript/GeoSearch.tex
+!docs/manuscript/references.bib
+docs-abstract/
+peer/
+000-tests/
+data/
+deployment-history/
+agentic-ai-testing/*.json

@@ -180,6 +180,17 @@ def main() -> None:
         engine = HybridSearchEngine(db)
 
         for idx, query in enumerate(queries, start=1):
+            slug = slugify(query)
+            out_path = out_dir / f"{slug}.json"
+            if out_path.exists():
+                print(f"[{idx}/{len(queries)}] {query!r} ... SKIP (already done)")
+                try:
+                    existing = json.loads(out_path.read_text(encoding="utf-8"))
+                    if existing:
+                        batch.append(existing[0])
+                except Exception:
+                    pass
+                continue
             print(f"[{idx}/{len(queries)}] {query!r} ... ", end="", flush=True)
             try:
                 result = run_query(engine, query, top, use_semantic, use_lexical, use_mesh)
@@ -188,8 +199,6 @@ def main() -> None:
                 total   = output["total_results"]
 
                 # individual file
-                slug = slugify(query)
-                out_path = out_dir / f"{slug}.json"
                 out_path.write_text(json.dumps([output], indent=2), encoding="utf-8")
 
                 batch.append(output)

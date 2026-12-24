@@ -77,6 +77,20 @@ class Settings(BaseSettings):
     judge_top_k: int = 150               # how many results to send to the judge
     judge_effort: str = "none"           # LLM reasoning effort: none|low|medium
 
+    # Orchestrator (Phase 1 agentic loop)
+    orchestrator_max_iterations: int = 3  # max reflection iterations per query
+
+    # NCBI live fallback (Phase 2)
+    ncbi_fallback_enabled: bool = True    # set NCBI_FALLBACK_ENABLED=false to disable
+    ncbi_fallback_top_k: int = 50         # results to fetch from NCBI per fallback call
+    ncbi_fallback_threshold: int = 3      # trigger when relevant_count < this after iter 1
+
+    # Agent B — PubMed backchain
+    agent_b_enabled: bool = True           # set AGENT_B_ENABLED=false to disable nightly ingest
+    agent_b_log_threshold: int = 2         # log query as failure when relevant_count < this
+    agent_b_pubmed_top_k: int = 20         # PubMed papers to scan per failed query
+    agent_b_max_queries: int = 50          # max failed queries to process per nightly run
+
     # MeSH tagging
     mesh_confidence_threshold: float = 0.3
 

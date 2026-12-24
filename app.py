@@ -20,7 +20,7 @@ from config import settings
 from db import GSESeries
 from expression.archs4 import get_archs4
 from db.session import SessionLocal
-from search import HybridSearchEngine
+from search import HybridSearchEngine, SearchOrchestrator
 from streamlit_ingest import show_ingestion_interface
 from streamlit_analytics import show_analytics_dashboard
 from streamlit_analysis import show_analysis_pipeline
@@ -159,13 +159,7 @@ st.set_page_config(
     initial_sidebar_state="collapsed",
 )
 
-# Reset persisted sidebar collapse state so left menu remains visible.
-st.markdown(
-    "<script>localStorage.removeItem('streamlit:sidebarState');</script>",
-    unsafe_allow_html=True,
-)
-
-# Persistent left sidebar menu and compact filters
+# Global styles — sidebar hidden, top-nav layout
 st.markdown("""
 <style>
 :root {
@@ -194,63 +188,11 @@ st.markdown("""
     }
 }
 
-[data-testid="stSidebar"] {
-    min-width: 220px !important;
-    max-width: 260px !important;
-    width: 240px !important;
-    display: block !important;
-    visibility: visible !important;
-    transform: none !important;
-}
-[data-testid="stSidebar"] section[data-testid="stSidebarContent"] { padding: 12px 14px !important; }
-[data-testid="stSidebar"][aria-expanded="false"] {
-    min-width: 220px !important;
-    max-width: 260px !important;
-    width: 240px !important;
-    transform: none !important;
-}
+/* Hide sidebar entirely */
+[data-testid="stSidebar"]        { display: none !important; }
+[data-testid="collapsedControl"] { display: none !important; }
+[data-testid="stSidebarNav"]     { display: none !important; }
 
-/* Widget labels */
-[data-testid="stSidebar"] label { font-size: 0.78rem !important; margin-bottom: 0 !important; }
-
-/* Widgets — tight spacing within a group */
-[data-testid="stSidebar"] .stSelectbox,
-[data-testid="stSidebar"] .stMultiSelect,
-[data-testid="stSidebar"] .stNumberInput,
-[data-testid="stSidebar"] .stDateInput   { margin-bottom: 2px !important; margin-top: 0 !important; }
-
-[data-testid="stSidebar"] .stSlider      { margin-bottom: 4px !important; }
-[data-testid="stSidebar"] .stCheckbox    { margin-bottom: 0px !important; }
-[data-testid="stSidebar"] .stRadio       { margin-bottom: 4px !important; }
-
-/* Tighten widget label top margin */
-[data-testid="stSidebar"] .stSelectbox > label,
-[data-testid="stSidebar"] .stMultiSelect > label,
-[data-testid="stSidebar"] .stDateInput > label { margin-top: 4px !important; margin-bottom: 0 !important; }
-
-/* Input fields */
-[data-testid="stSidebar"] input { font-size: 0.78rem !important; padding: 2px 6px !important; }
-
-/* Radio */
-[data-testid="stSidebar"] .stRadio > div { gap: 2px !important; }
-[data-testid="stSidebar"] .stRadio label { font-size: 0.82rem !important; padding: 2px 0 !important; }
-
-/* Checkbox */
-[data-testid="stSidebar"] .stCheckbox { margin-bottom: 0 !important; padding-bottom: 0 !important; }
-[data-testid="stSidebar"] .stCheckbox label { font-size: 0.78rem !important; }
-[data-testid="stSidebar"] .stCheckbox > label { padding-top: 0 !important; padding-bottom: 0 !important; min-height: unset !important; }
-
-/* HR — visible group separator with breathing room */
-[data-testid="stSidebar"] hr { margin: 10px 0 !important; border-color: #ddd !important; }
-
-/* Text */
-[data-testid="stSidebar"] p  { font-size: 0.78rem !important; margin: 0 !important; line-height: 1.4 !important; }
-[data-testid="stSidebar"] h3 { font-size: 1rem !important; margin: 0 0 8px 0 !important; }
-
-/* Prevent sidebar p styles leaking into main content */
-.main p.geo-heading { font-size: 1.6rem !important; font-weight: 700 !important; }
-
-/* Remove default top padding on main content */
 /* Hide Streamlit top header bar */
 header[data-testid="stHeader"] { display: none !important; }
 
@@ -262,10 +204,8 @@ header[data-testid="stHeader"] { display: none !important; }
     max-width: 100% !important;
 }
 
-/* Keep sidebar fixed and non-collapsible */
-[data-testid="stSidebarNav"] { display: none !important; }
-[data-testid="collapsedControl"] { display: none !important; }
-[data-testid="stSidebarCollapseButton"] { display: none !important; }
+/* Expand main content to full width */
+.appview-container .main .block-container { max-width: 100% !important; }
 
 /* Expand main content to full width */
 .appview-container .main .block-container { max-width: 100% !important; }
@@ -392,6 +332,7 @@ def perform_search(
     use_mesh: bool,
     use_judge: bool = False,
     min_samples: int | None = None,
+    status_callback=None,
 ) -> dict[str, Any]:
     """Perform search with caching."""
     db = SessionLocal()
@@ -412,15 +353,16 @@ def perform_search(
         filters["min_samples"] = min_samples
 
     try:
-        # Perform search
-        engine = HybridSearchEngine(db)
-        results = engine.search(
+        # Perform search via orchestrator (Phase 1 agentic loop)
+        orchestrator = SearchOrchestrator(db)
+        results = orchestrator.search(
             query=query,
             filters=filters,
             use_semantic=use_semantic,
             use_lexical=use_lexical,
             use_mesh=use_mesh,
             use_judge=use_judge,
+            status_callback=status_callback,
         )
     finally:
         db.close()
@@ -534,12 +476,6 @@ def render_result_card(result: dict[str, Any]) -> None:
 
     # PubMed links
     pubmed_html = ""
-    if result.get("pubmed_ids"):
-        links = " ".join([
-            f'<a href="https://pubmed.ncbi.nlm.nih.gov/{pmid}/" target="_blank">PMID:{pmid}</a>'
-            for pmid in result["pubmed_ids"][:3]
-        ])
-        pubmed_html = f'<span style="font-size:0.82em;color:#666;">📄 {links}</span>'
 
     # Judge tier badge + reason
     tier = result.get("tier", "")
@@ -571,25 +507,6 @@ def render_result_card(result: dict[str, Any]) -> None:
             f'{reason}</div>'
         )
 
-    card_html = f"""
-<div style="padding:10px 0 6px 0;border-bottom:1px solid #eee;">
-  <div style="display:flex;justify-content:space-between;align-items:baseline;flex-wrap:wrap;gap:4px;">
-    <span>
-      <a href="{result['geo_url']}" target="_blank"
-         style="font-weight:700;font-size:1.05em;color:#1976d2;text-decoration:none;">
-        {accession}
-      </a>
-      {tier_html}
-      <span style="font-weight:600;font-size:0.95em;margin-left:10px;">{title}</span>
-    </span>
-  </div>
-  <div style="font-size:0.82em;color:#555;margin:3px 0 4px 0;">{meta_html}</div>
-  {reason_html}
-  {pubmed_html}
-</div>
-"""
-    st.html(card_html)
-
     # Check expression data — from search result summary or direct H5 lookup
     expr_summary = result.get("expression_summary")
     if expr_summary is None:
@@ -597,29 +514,33 @@ def render_result_card(result: dict[str, Any]) -> None:
         if info:
             expr_summary = info
 
+    expr_link_html = ""
     if expr_summary:
-        gene_count = expr_summary.get("gene_count", "")
-        sample_count = expr_summary.get("sample_count", "")
-        label = f"⬇ Expression Matrix ({gene_count:,} genes × {sample_count} samples)" if gene_count else "⬇ Expression Matrix"
-        _expr_key = f"expr_data_{accession}"
-        if _expr_key not in st.session_state:
-            st.session_state[_expr_key] = None
+        api_base = os.environ.get("API_BASE_URL", "http://localhost:8000")
+        expr_url = f"{api_base}/expression/{accession}/download"
+        expr_link_html = (
+            f'&nbsp;&nbsp;|&nbsp;&nbsp;'
+            f'<a href="{expr_url}" target="_blank" '
+            f'style="font-size:0.82em;color:#1976d2;text-decoration:none;">⬇ Expression</a>'
+        )
 
-        if st.button(label, key=f"load_expr_{accession}", help="Download expression matrix as TSV"):
-            try:
-                tsv_lines = list(get_archs4().iter_expression_tsv(accession))
-                st.session_state[_expr_key] = "".join(tsv_lines).encode()
-            except KeyError:
-                st.warning("No expression data found in ARCHS4 for this dataset.")
-
-        if st.session_state.get(_expr_key):
-            st.download_button(
-                label="💾 Save TSV",
-                data=st.session_state[_expr_key],
-                file_name=f"{accession}_expression.tsv",
-                mime="text/tab-separated-values",
-                key=f"dl_expr_{accession}",
-            )
+    card_html = f"""
+<div style="padding:10px 0 2px 0;border-bottom:1px solid #eee;">
+  <div style="display:flex;justify-content:space-between;align-items:baseline;flex-wrap:wrap;gap:4px;">
+    <span>
+      <a href="{result['geo_url']}" target="_blank"
+         style="font-weight:700;font-size:1.05em;color:#1976d2;text-decoration:none;">
+        {accession}
+      </a>{expr_link_html}
+      {tier_html}
+      <span style="font-weight:600;font-size:0.95em;margin-left:10px;">{title}</span>
+    </span>
+  </div>
+  <div style="font-size:0.82em;color:#555;margin:3px 0 2px 0;">{meta_html}</div>
+  {reason_html}
+</div>
+"""
+    st.html(card_html)
 
 
 
@@ -1214,39 +1135,20 @@ def main() -> None:
     }
     nav_display = [_icon_map[lbl] for lbl in nav_labels]
 
-    with st.sidebar:
-        st.markdown('<div class="left-menu-title">🖥 Main Menu</div>', unsafe_allow_html=True)
-        st.markdown("---")
+    # ── Horizontal top navigation (admin only) ────────────────────────────────
+    if st.session_state["is_admin"]:
         menu_choice = st.radio(
-            "Main Menu",
+            "Navigation",
             nav_display,
             index=nav_default,
+            horizontal=True,
             label_visibility="collapsed",
-            key="left_menu_nav",
+            key="top_nav",
         )
-        st.markdown('<p class="left-menu-sub">Data from NCBI GEO</p>', unsafe_allow_html=True)
-
-        # ── Admin login / logout ───────────────────────────────────────────────
-        st.markdown("---")
-        if st.session_state["is_admin"]:
-            st.markdown(
-                '<p style="font-size:0.78rem;color:#5f6772;margin:0 0 4px 0;">🔐 Admin mode</p>',
-                unsafe_allow_html=True,
-            )
-            if st.button("Logout", key="admin_logout", use_container_width=True):
-                st.session_state["is_admin"] = False
-                st.rerun()
-        else:
-            with st.expander("🔐 Admin Login", expanded=False):
-                _pwd = st.text_input("Password", type="password", key="admin_pwd_input", label_visibility="collapsed")
-                if st.button("Login", key="admin_login_btn", use_container_width=True):
-                    if _pwd == _admin_password:
-                        st.session_state["is_admin"] = True
-                        st.rerun()
-                    else:
-                        st.error("Incorrect password")
-
-    page = page_map[menu_choice.split(" ", 1)[1]]
+        st.divider()
+        page = page_map[menu_choice.split(" ", 1)[1]]
+    else:
+        page = "search"
 
     if page == "docs":
         render_documentation()
@@ -1282,15 +1184,23 @@ def main() -> None:
 
     date_min, date_max = filter_options["date_range"]
 
-    col_q, col_s = st.columns([7, 1])
-    with col_q:
-        query = st.text_input(
-            "query",
-            placeholder="e.g., breast cancer RNA-seq, heart attack, single-cell diabetes",
-            label_visibility="collapsed",
-        )
-    with col_s:
-        search_clicked = st.button("Search", type="primary", use_container_width=True)
+    # ── Search bar (form with only text + button so Enter works cleanly) ──────
+    with st.form("search_form", clear_on_submit=False, enter_to_submit=True):
+        col_q, col_s = st.columns([7, 1])
+        with col_q:
+            query = st.text_input(
+                "query",
+                placeholder="e.g., breast cancer RNA-seq, heart attack, single-cell diabetes",
+                label_visibility="collapsed",
+            )
+        with col_s:
+            search_clicked = st.form_submit_button("Search", type="primary", use_container_width=True)
+
+    # Autofocus the search input on page load
+    st.components.v1.html(
+        "<script>window.parent.document.querySelector('input[type=text]').focus();</script>",
+        height=0,
+    )
 
     # ── Inline filters ────────────────────────────────────────────────────────
     with st.expander("Filters & Search Options", expanded=False):
@@ -1329,41 +1239,187 @@ def main() -> None:
     )
 
     if (search_clicked or judge_toggled) and query:
-        with st.spinner("Searching..."):
-            try:
-                results = perform_search(
-                    query=query,
-                    organisms=organisms,
-                    tech_type=tech_type if tech_type != "All" else None,
-                    date_start=datetime.combine(date_start, datetime.min.time()) if date_start else None,
-                    date_end=datetime.combine(date_end, datetime.max.time()) if date_end else None,
-                    min_samples=None,
-                    use_semantic=use_semantic,
-                    use_lexical=use_lexical,
-                    use_mesh=use_mesh,
-                    use_judge=use_judge,
-                )
-                st.session_state["_results"] = results
-                st.session_state["_search_query"] = query
-                st.session_state["_use_mesh"] = use_mesh
-                st.session_state["_use_judge"] = use_judge
-                st.session_state.page = 1
+        _agent_log = st.empty()
 
-                # Export annotation comparison to output/
-                try:
-                    out_path = export_result_descriptions(query, results["results"])
-                    st.session_state["_export_path"] = str(out_path)
-                    st.session_state["_export_content"] = out_path.read_text(encoding="utf-8")
-                except Exception as export_err:
-                    logger.warning(f"Annotation export failed: {export_err}")
-                    st.session_state.pop("_export_path", None)
-            except Exception as e:
-                st.error(f"Search failed: {str(e)}")
-                logger.error(f"Search error: {e}", exc_info=True)
-                st.info(
-                    "If Milvus is not running, semantic search will be disabled. "
-                    "Make sure all services are running via docker-compose."
-                )
+        # Agent pipeline definition: (name, icon, always_runs, description)
+        _AGENT_PIPELINE = [
+            ("MeSH Expansion",  "🏷️", True,  "Matching query to medical vocabulary"),
+            ("Hybrid Search",   "🔍", True,  "Semantic + keyword search across datasets"),
+            ("LLM Judge",       "⚖️", True,  "Scoring results for relevance"),
+            ("Orchestrator",    "🧠", False, "Iterative query refinement"),
+            ("NCBI Fallback",   "🌐", False, "Live NCBI search for rare datasets"),
+        ]
+
+        _AGENT_STYLES = {
+            "MeSH Expansion": ("#1A5276", "#D6EAF8", "#1A5276"),
+            "Hybrid Search":  ("#1B4332", "#D1FAE5", "#1B4332"),
+            "LLM Judge":      ("#4A235A", "#E8DAEF", "#4A235A"),
+            "Orchestrator":   ("#7B3F00", "#FDEBD0", "#7B3F00"),
+            "NCBI Fallback":  ("#7B241C", "#FADBD8", "#7B241C"),
+        }
+
+        # State tracking per agent: "pending" | "running" | "done" | "skipped"
+        _agent_state: dict[str, str] = {a[0]: "pending" for a in _AGENT_PIPELINE}
+        _agent_detail: dict[str, list[str]] = {a[0]: [] for a in _AGENT_PIPELINE}
+        _current_agent: list[str] = [None]  # mutable ref
+
+        # CSS spinner animation injected once
+        _SPIN_CSS = (
+            "<style>"
+            "@keyframes _geo_spin{0%{transform:rotate(0deg)}100%{transform:rotate(360deg)}}"
+            "._geo_spinner{display:inline-block;width:14px;height:14px;border:2px solid #ccc;"
+            "border-top-color:#555;border-radius:50%;animation:_geo_spin 0.8s linear infinite;"
+            "vertical-align:middle;margin-right:6px}"
+            "</style>"
+        )
+
+        def _render_pipeline():
+            rows = []
+            for name, icon, always_runs, default_desc in _AGENT_PIPELINE:
+                state = _agent_state[name]
+                details = _agent_detail[name]
+                text_color, bg_color, border = _AGENT_STYLES[name]
+
+                if state == "pending":
+                    # Grey, dimmed, dash bullet
+                    rows.append(
+                        f"<div style='background:#F8F9F9;border-left:4px solid #BDC3C7;"
+                        f"border-radius:6px;padding:8px 14px;margin:5px 0;opacity:0.55'>"
+                        f"<span style='color:#7F8C8D;font-size:15px;font-weight:600'>"
+                        f"&ndash;&nbsp;&nbsp;{icon}&nbsp;&nbsp;{name}</span>"
+                        f"<span style='color:#95A5A6;font-size:12px;margin-left:8px'>{default_desc}</span>"
+                        f"</div>"
+                    )
+                elif state == "running":
+                    detail_html = ""
+                    if details:
+                        last = details[-1]
+                        detail_html = (
+                            f"<div style='padding:2px 0 0 28px;color:#555;font-size:12px'>"
+                            f"{last}</div>"
+                        )
+                    rows.append(
+                        f"<div style='background:{bg_color};border-left:5px solid {border};"
+                        f"border-radius:6px;padding:8px 14px;margin:5px 0'>"
+                        f"<span style='color:{text_color};font-size:15px;font-weight:700'>"
+                        f"<span class='_geo_spinner'></span>{icon}&nbsp;&nbsp;{name}</span>"
+                        f"<span style='color:#555;font-size:12px;font-style:italic;margin-left:8px'>"
+                        f"{details[-1] if details else default_desc}</span>"
+                        f"</div>"
+                        + detail_html
+                    )
+                elif state == "done":
+                    # Summarise details as single last line
+                    summary = details[-1] if details else default_desc
+                    rows.append(
+                        f"<div style='background:{bg_color};border-left:5px solid {border};"
+                        f"border-radius:6px;padding:8px 14px;margin:5px 0;opacity:0.88'>"
+                        f"<span style='color:{text_color};font-size:15px;font-weight:700'>"
+                        f"<span style='color:#27AE60;margin-right:4px'>&#10003;</span>"
+                        f"{icon}&nbsp;&nbsp;{name}</span>"
+                        f"<span style='color:#555;font-size:12px;font-style:italic;margin-left:8px'>"
+                        f"{summary}</span>"
+                        f"</div>"
+                    )
+                else:  # skipped
+                    rows.append(
+                        f"<div style='background:#F8F9F9;border-left:4px solid #BDC3C7;"
+                        f"border-radius:6px;padding:8px 14px;margin:5px 0;opacity:0.4'>"
+                        f"<span style='color:#95A5A6;font-size:15px;font-weight:500'>"
+                        f"&mdash;&nbsp;&nbsp;{icon}&nbsp;&nbsp;{name}</span>"
+                        f"<span style='color:#BDC3C7;font-size:12px;margin-left:8px'>not needed</span>"
+                        f"</div>"
+                    )
+
+            _agent_log.markdown(
+                _SPIN_CSS
+                + "<div style='font-family:sans-serif;line-height:1.5;margin:8px 0'>"
+                + "".join(rows)
+                + "</div>",
+                unsafe_allow_html=True,
+            )
+
+        # Show initial pending state immediately
+        _render_pipeline()
+
+        _status_placeholder = st.empty()
+
+        def _status_callback(msg: str) -> None:
+            if msg.startswith("AGENT:"):
+                rest = msg[6:]
+                parts = rest.split(" — ", 1)
+                agent_name = parts[0].strip()
+                description = parts[1].strip() if len(parts) > 1 else ""
+
+                # Mark previous running agent as done
+                prev = _current_agent[0]
+                if prev and prev in _agent_state and _agent_state[prev] == "running":
+                    _agent_state[prev] = "done"
+
+                # Start new agent
+                if agent_name in _agent_state:
+                    _agent_state[agent_name] = "running"
+                    if description:
+                        _agent_detail[agent_name].append(description)
+                _current_agent[0] = agent_name
+            else:
+                # Detail line — attach to currently running agent
+                curr = _current_agent[0]
+                if curr and curr in _agent_detail:
+                    _agent_detail[curr].append(msg)
+
+            _render_pipeline()
+
+        try:
+            results = perform_search(
+                query=query,
+                organisms=organisms,
+                tech_type=tech_type if tech_type != "All" else None,
+                date_start=datetime.combine(date_start, datetime.min.time()) if date_start else None,
+                date_end=datetime.combine(date_end, datetime.max.time()) if date_end else None,
+                min_samples=None,
+                use_semantic=use_semantic,
+                use_lexical=use_lexical,
+                use_mesh=use_mesh,
+                use_judge=use_judge,
+                status_callback=_status_callback,
+            )
+            # Mark last running agent done, skip remaining pending ones
+            for aname, _, always_runs, _ in _AGENT_PIPELINE:
+                if _agent_state[aname] == "running":
+                    _agent_state[aname] = "done"
+                elif _agent_state[aname] == "pending" and not always_runs:
+                    _agent_state[aname] = "skipped"
+            _render_pipeline()
+            _agent_log.empty()
+            _status_placeholder.empty()
+            st.session_state["_results"] = results
+            st.session_state["_search_query"] = query
+            st.session_state["_use_mesh"] = use_mesh
+            st.session_state["_use_judge"] = use_judge
+            st.session_state.page = 1
+
+            # Export annotation comparison to output/
+            try:
+                out_path = export_result_descriptions(query, results["results"])
+                st.session_state["_export_path"] = str(out_path)
+                st.session_state["_export_content"] = out_path.read_text(encoding="utf-8")
+            except Exception as export_err:
+                logger.warning(f"Annotation export failed: {export_err}")
+                st.session_state.pop("_export_path", None)
+        except Exception as e:
+            for aname, _, _, _ in _AGENT_PIPELINE:
+                if _agent_state[aname] == "running":
+                    _agent_state[aname] = "done"
+            _render_pipeline()
+            _agent_log.empty()
+            _status_placeholder.empty()
+            st.error(f"Search failed: {str(e)}")
+            logger.error(f"Search error: {e}", exc_info=True)
+            st.info(
+                "If Milvus is not running, semantic search will be disabled. "
+                "Make sure all services are running via docker-compose."
+            )
 
     elif search_clicked and has_filters:
         with st.spinner("Loading filtered results..."):
@@ -1393,22 +1449,6 @@ def main() -> None:
         saved_use_mesh = st.session_state.get("_use_mesh", True)
         metadata = results["metadata"]
         result_list = results["results"]
-
-        # Display search metadata
-        st.caption(f"Found {metadata['total_results']} results")
-
-        # Show MeSH expansion
-        if saved_use_mesh and metadata.get("mesh_terms"):
-            with st.expander("MeSH Terms Detected in Query", expanded=False):
-                st.markdown("Your query was expanded with these MeSH terms:")
-                mesh_html = " ".join([
-                    f'<span style="background-color: #fff3e0; color: #e65100; '
-                    f'padding: 4px 12px; border-radius: 12px; font-size: 0.9em; '
-                    f'margin-right: 6px; display: inline-block; margin-bottom: 4px;">'
-                    f'{term["preferred_name"]}</span>'
-                    for term in metadata["mesh_terms"]
-                ])
-                st.markdown(mesh_html, unsafe_allow_html=True)
 
         # Judge summary banner
         if metadata.get("judge_used"):

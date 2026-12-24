@@ -43,6 +43,7 @@ class HybridSearchEngine:
         use_mesh: bool = True,
         top_k: int | None = None,
         use_judge: bool | None = None,
+        status_callback=None,
     ) -> dict[str, Any]:
         """
         Perform hybrid search.
@@ -67,6 +68,10 @@ class HybridSearchEngine:
             ... )
         """
         filters = filters or {}
+
+        def _emit(msg: str) -> None:
+            if status_callback:
+                status_callback(msg)
 
         # Fast path: bare GSE accession lookup (e.g. "GSE98386")
         _acc_match = re.fullmatch(r"(GSE\d+)", query.strip(), re.IGNORECASE)
@@ -142,6 +147,7 @@ class HybridSearchEngine:
                 logger.error(f"Rewriter failed, continuing with raw query: {e}", exc_info=True)
 
         # Step 1: MeSH expansion (includes spelling correction pre-pass)
+        _emit("AGENT:MeSH Expansion — matching query to medical vocabulary")
         expansion_result = None
         expanded_query = query
         corrected_query = query  # may differ from query if spelling was corrected
@@ -166,9 +172,10 @@ class HybridSearchEngine:
             mesh_concept_groups = list(token_to_ids.values())
 
         # Step 2: Semantic search
-        # Pass original query and MeSH-expanded query separately so the search
-        # layer blends them as a weighted average vector (0.7 original + 0.3 expanded).
-        # This prevents long MeSH synonym lists from diluting the query intent.
+        if expansion_result and expansion_result.get("matched_terms"):
+            n_mesh = len(expansion_result["matched_terms"])
+            _emit(f"Found {n_mesh} MeSH synonym{'s' if n_mesh != 1 else ''} — expanding search coverage")
+        _emit("AGENT:Hybrid Search — semantic vector search across 263,159 datasets")
         semantic_results = []
         if use_semantic:
             try:
@@ -199,6 +206,9 @@ class HybridSearchEngine:
                 logger.error(f"Semantic search failed: {e}", exc_info=True)
                 # Continue without semantic results
 
+        if semantic_results:
+            _emit(f"Semantic search: {len(semantic_results)} candidate datasets")
+        _emit("Keyword search across titles, summaries, and experimental design...")
         # Step 3: Lexical search — pass original query + matched MeSH terms separately
         # so each is OR'd, not AND'd together
         lexical_results = []
@@ -239,6 +249,7 @@ class HybridSearchEngine:
             logger.info(f"MeSH-only search: {len(mesh_only_results)} results")
 
         # Step 5: Combine results using RRF
+        _emit("Merging results with Reciprocal Rank Fusion (RRF)...")
         combined_results = self._reciprocal_rank_fusion(
             semantic_results=semantic_results,
             lexical_results=lexical_results,
@@ -261,6 +272,7 @@ class HybridSearchEngine:
                       "unjudged_count": 0, "judge_coverage": 0}
         run_judge = settings.judge_enabled if use_judge is None else use_judge
         if run_judge and final_results:
+            _emit(f"AGENT:LLM Judge — scoring top {min(len(final_results), settings.judge_top_k)} results for relevance")
             to_judge = final_results[:settings.judge_top_k]
             remainder = final_results[settings.judge_top_k:]
             try:
