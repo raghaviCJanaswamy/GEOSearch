@@ -20,7 +20,6 @@ from streamlit_ingest_mesh import show_mesh_loader
 
 logger = logging.getLogger(__name__)
 
-
 def show_ingestion_interface() -> None:
     """Display data ingestion interface in Streamlit."""
     st.header("📥 Data Ingestion")
