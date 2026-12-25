@@ -207,3 +207,5 @@ class IngestItem(Base):
         Index("idx_ingest_item_run", "run_id"),
         Index("idx_ingest_item_status", "status"),
     )
+
+

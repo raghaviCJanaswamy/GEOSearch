@@ -33,6 +33,8 @@ Thumbs.db
 *.log
 data/
 tmp/
+expressiondata/
+*.h5
 
 # Git
 .git/
