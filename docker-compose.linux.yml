@@ -39,6 +39,11 @@ services:
       retries: 10
       start_period: 5s
     restart: unless-stopped
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "50m"
+        max-file: "2"
     networks:
       - geosearch-network
 
@@ -62,6 +67,11 @@ services:
       retries: 10
       start_period: 5s
     restart: unless-stopped
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "50m"
+        max-file: "2"
     networks:
       - geosearch-network
 
@@ -90,6 +100,11 @@ services:
       timeout: 10s
       retries: 20
     restart: unless-stopped
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "200m"
+        max-file: "3"
     networks:
       - geosearch-network
 
@@ -205,6 +220,11 @@ services:
       start_period: 30s
 
     restart: unless-stopped
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "100m"
+        max-file: "3"
     networks:
       - geosearch-network
 
@@ -269,6 +289,11 @@ services:
       start_period: 30s
 
     restart: unless-stopped
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "100m"
+        max-file: "3"
     networks:
       - geosearch-network
 
@@ -327,6 +352,11 @@ services:
       start_period: 30s
 
     restart: unless-stopped
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "50m"
+        max-file: "2"
     networks:
       - geosearch-network
 
