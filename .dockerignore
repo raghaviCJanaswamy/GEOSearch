@@ -35,6 +35,15 @@ data/
 tmp/
 expressiondata/
 *.h5
+benchmarks-detailed/
+benchmarks-1/
+benchmarks-ncbi/
+backups/
+agentic-ai-testing/
+testing-v2/
+000-tests/
+output/
+bm-1/
 
 # Git
 .git/
